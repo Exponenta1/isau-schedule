@@ -19,7 +19,14 @@
 В публичный homework.json пишутся только предмет, даты и ссылка на сообщение,
 текст сообщений не сохраняется.
 
+Решение «что это за сообщение» принимает LLM (DeepSeek, OpenAI-совместимый API), если задан
+DEEPSEEK_API_KEY: ему уходит только текст сообщения и распознанный текст с фото (не сами фото),
+и только у сообщений, похожих на ДЗ/отмену/перенос. Если ключа нет или API не ответил,
+работают прежние регулярные выражения.
+
 Переменные окружения (необязательно):
+  DEEPSEEK_API_KEY  ключ DeepSeek; HW_LLM=0 отключает LLM даже при наличии ключа
+  HW_LLM_URL, HW_LLM_MODEL  по умолчанию https://api.deepseek.com/chat/completions, deepseek-chat
   HW_CHAT, HW_PHONE, HW_DATA_DIR, HW_OUT, HW_STATE, HW_SCHEDULE (путь к index.html)
   HW_DAYS   глубина первого прохода в днях (по умолчанию 14)
   HW_PUSH=1 после записи сделать git add/commit/push в репозитории HW_OUT
@@ -33,6 +40,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
 from pyrogram import Client
@@ -47,6 +55,11 @@ STATE = os.environ.get("HW_STATE", os.path.join(HERE, "hw_state.json"))
 SCHEDULE = os.environ.get("HW_SCHEDULE", os.path.join(HERE, "..", "index.html"))
 FIRST_RUN_DAYS = int(os.environ.get("HW_DAYS", "14"))
 OCR_LANGS = os.environ.get("HW_OCR_LANGS", "rus+eng")
+LLM_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+LLM_ON = bool(LLM_KEY) and os.environ.get("HW_LLM", "1") != "0"
+LLM_URL = os.environ.get("HW_LLM_URL", "https://api.deepseek.com/chat/completions")
+LLM_MODEL = os.environ.get("HW_LLM_MODEL", "deepseek-chat")
+LLM_MAX_CHARS = 3000         # сколько текста (подпись + OCR) отправляем модели
 OCR_MAX_PHOTOS = 10          # с альбома распознаём не больше стольки фото
 OCR_MAX_BYTES = 15 * 1024 * 1024
 OCR_MAX_CHARS = 1500         # длиннее - страница учебника, а не задание
@@ -312,6 +325,102 @@ def event_by_teacher(text, lessons, msg_day):
     return ev
 
 
+# --- решение через LLM (DeepSeek) --------------------------------------------------------
+LLM_SYSTEM = """Ты разбираешь сообщения из чата студенческой группы и решаешь, что это за сообщение.
+Ответь одним JSON-объектом без пояснений:
+{"type": "hw" | "cancel" | "move" | "other",
+ "subjects": [точные названия предметов из списка],
+ "teacher": "фамилия из списка или null",
+ "pair": номер пары 1-6 или null,
+ "due": "YYYY-MM-DD" или null}
+
+Типы:
+- hw: домашнее задание. subjects ровно один предмет. due - срок сдачи, если он назван, иначе null.
+- cancel: пара (пары) не состоится. teacher и/или subjects - чьи пары. pair - если названа конкретная
+  пара. due - дата отменённой пары, если её можно определить («завтра», «в пятницу», «13.11»), иначе null.
+- move: пара перенесена на другое время. Поля те же; pair не заполняй.
+- other: всё остальное.
+
+Правила:
+- Отмена пары - это только когда не будет самого занятия. «Зачёта/экзамена не будет», «автомат»,
+  «к преподавателю всё равно идти надо» - это other, а не cancel.
+- Вопросы, слухи и неуверенность («вроде», «наверное», «говорят», «не знаю», «?») - other.
+- Если непонятно, о каком предмете или преподавателе речь, это other.
+- Название предмета и фамилию бери только из списков ниже, не придумывай свои.
+- Даты считай от даты сообщения, год 2026."""
+
+
+def llm_call(messages):
+    """Один запрос к chat/completions; возвращает текст ответа. Отдельная функция для подмены в тестах."""
+    body = json.dumps({"model": LLM_MODEL, "messages": messages, "temperature": 0,
+                       "response_format": {"type": "json_object"}, "max_tokens": 300}).encode()
+    req = urllib.request.Request(LLM_URL, data=body, headers={
+        "Content-Type": "application/json", "Authorization": "Bearer " + LLM_KEY})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"]
+
+
+def looks_relevant(text, ocr, lessons):
+    """Дешёвый фильтр: модели отправляем только то, что похоже на ДЗ, отмену или перенос."""
+    clean = URL.sub(" ", text + "\n" + ocr[:OCR_MAX_CHARS])
+    if HW_WORDS.search(clean) or CANCEL.search(clean) or MOVE.search(clean) or TAG.search(clean):
+        return True
+    words = re.findall(r"\w+", clean.lower())
+    stems = list(teacher_stems(lessons))
+    return any(w.startswith(st) for w in words for st in stems) or \
+        any(re.match(pat, w) for pat, *_ in ALIASES for w in words)
+
+
+def llm_decide(text, ocr, lessons, msg_day):
+    """(item, ev) по ответу модели; (None, None) - модель сказала «other» или ответ негоден;
+    None - API недоступен, нужно вернуться к регулярным выражениям."""
+    subjects = sorted({l["subject"] for l in lessons})
+    surnames = sorted(set(teacher_stems(lessons).values()))
+    msg = (text + ("\n[текст с фото]\n" + ocr if ocr else "")).strip()[:LLM_MAX_CHARS]
+    user = ("Предметы:\n- " + "\n- ".join(subjects) + "\nПреподаватели: " + ", ".join(surnames) +
+            "\nДата сообщения: %s (%s)\nСообщение:\n%s" % (msg_day.isoformat(),
+            ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"][msg_day.weekday()], msg))
+    raw = None
+    for attempt in (1, 2):
+        try:
+            raw = llm_call([{"role": "system", "content": LLM_SYSTEM}, {"role": "user", "content": user}])
+            break
+        except Exception as e:
+            print("llm: попытка %d: %s" % (attempt, e))
+    if raw is None:
+        return None
+    try:
+        r = json.loads(raw)
+    except ValueError:
+        print("llm: ответ не JSON: %r" % raw[:100])
+        return None
+    kind = r.get("type")
+    subs = [x for x in (r.get("subjects") or []) if x in subjects]
+    teacher = r.get("teacher") if r.get("teacher") in surnames else None
+    pair = r.get("pair") if isinstance(r.get("pair"), int) and 1 <= r["pair"] <= 6 else None
+    due = None
+    try:
+        d = date.fromisoformat(str(r.get("due")))
+        if msg_day - timedelta(days=1) <= d <= msg_day + timedelta(days=60):
+            due = d.isoformat()
+    except ValueError:
+        pass
+    after = msg_day.isoformat()
+    if kind == "hw" and len(subs) == 1:
+        return ({"subject": subs[0], "teacher": teacher, "tagged": bool(TAG.search(URL.sub(" ", text))),
+                 "after": after, "due": due}, None)
+    if kind in ("cancel", "move") and (subs or teacher):
+        ev = {"kind": kind, "after": after, "due": due}
+        if subs:
+            ev["subjects"] = subs
+        if teacher:
+            ev["teacher"] = teacher
+        if kind == "cancel" and pair:
+            ev["pair"] = pair
+        return (None, ev)
+    return (None, None)
+
+
 def ocr_image(data):
     """Текст с картинки через tesseract; пустая строка, если не вышло."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -388,8 +497,14 @@ async def fetch(api_id, api_hash, workdir, last_id, lessons):
             if not text and not ocr:
                 continue
             has_media = any(x.media for x in group)
-            item = classify(text, lessons, local.date(), has_media=has_media, ocr=ocr)
-            ev = classify_event(text, lessons, local.date(), ocr=ocr)
+            res = None
+            if LLM_ON:
+                res = llm_decide(text, ocr, lessons, local.date()) if looks_relevant(text, ocr, lessons) else (None, None)
+            if res is None:  # LLM выключен или недоступен: прежние регулярные выражения
+                item = classify(text, lessons, local.date(), has_media=has_media, ocr=ocr)
+                ev = classify_event(text, lessons, local.date(), ocr=ocr)
+            else:
+                item, ev = res
             for res in (item, ev):
                 if res:
                     res["id"] = first.id
