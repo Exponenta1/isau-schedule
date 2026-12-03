@@ -203,6 +203,14 @@
    "due": "2026-12-01",
    "id": 794,
    "url": "https://t.me/AI5072/794"
+  },
+  {
+   "kind": "cancel",
+   "teacher": "Федоров",
+   "after": "2026-12-03",
+   "due": null,
+   "id": 816,
+   "url": "https://t.me/AI5072/816"
   }
  ]
 }
