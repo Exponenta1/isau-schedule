@@ -100,6 +100,16 @@
    "id": 785,
    "url": "https://t.me/AI5072/785",
    "photo": 1
+  },
+  {
+   "subject": "Современные проблемы системного анализа и управления",
+   "teacher": null,
+   "tagged": false,
+   "after": "2026-12-03",
+   "due": null,
+   "id": 817,
+   "url": "https://t.me/AI5072/817",
+   "photo": 2
   }
  ],
  "events": [
@@ -211,6 +221,14 @@
    "due": null,
    "id": 816,
    "url": "https://t.me/AI5072/816"
+  },
+  {
+   "kind": "cancel",
+   "teacher": "Шокин",
+   "after": "2026-12-03",
+   "due": null,
+   "id": 821,
+   "url": "https://t.me/AI5072/821"
   }
  ]
 }
