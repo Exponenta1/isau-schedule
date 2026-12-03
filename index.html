@@ -475,8 +475,11 @@ $("next").onclick=()=>step(1);
 $("modeBtn").onclick=()=>{state.mode=state.mode==="day"?"week":"day";render();};
 $("strip").onclick=e=>{const b=e.target.closest(".day");if(!b||b.disabled)return;state.sel=+b.dataset.t;state.mode="day";render();};
 let tx=null;
-$("slots").addEventListener("touchstart",e=>{tx=e.touches[0].clientX},{passive:true});
-$("slots").addEventListener("touchend",e=>{if(tx===null)return;const dx=e.changedTouches[0].clientX-tx;if(Math.abs(dx)>60)step(dx<0?1:-1);tx=null;});
+let ty=null;
+$("slots").addEventListener("touchstart",e=>{tx=e.touches[0].clientX;ty=e.touches[0].clientY},{passive:true});
+$("slots").addEventListener("touchend",e=>{if(tx===null)return;const dx=e.changedTouches[0].clientX-tx,dy=e.changedTouches[0].clientY-ty;
+  // свайп засчитываем только если он длинный (>120px) и явно горизонтальный
+  if(Math.abs(dx)>120&&Math.abs(dx)>Math.abs(dy)*2)step(dx<0?1:-1);tx=null;ty=null;});
 
 /* ---- выбор группы ---- */
 let pick=null, act=-1, sheetCourse=state.course;
