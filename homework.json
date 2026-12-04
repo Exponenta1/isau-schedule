@@ -88,12 +88,21 @@
    "tagged": false,
    "after": "2026-11-24",
    "due": null,
-   "id": 767,
-   "url": "https://t.me/AI5072/767"
+   "id": 768,
+   "url": "https://t.me/AI5072/768"
+  },
+  {
+   "subject": "Английский язык в профессиональной практике",
+   "teacher": null,
+   "tagged": true,
+   "after": "2026-11-24",
+   "due": null,
+   "id": 772,
+   "url": "https://t.me/AI5072/772"
   },
   {
    "subject": "Современные проблемы системного анализа и управления",
-   "teacher": null,
+   "teacher": "Сакрюкин",
    "tagged": false,
    "after": "2026-11-27",
    "due": null,
@@ -222,7 +231,18 @@
    "after": "2026-11-20",
    "due": "2026-12-18",
    "id": 739,
-   "url": "https://t.me/AI5072/739"
+   "url": "https://t.me/AI5072/739",
+   "subjects": [
+    "Концепции цифровой экономики"
+   ]
+  },
+  {
+   "kind": "move",
+   "after": "2026-11-27",
+   "due": null,
+   "teacher": "Миловидова",
+   "id": 778,
+   "url": "https://t.me/AI5072/778"
   },
   {
    "kind": "cancel",
@@ -239,6 +259,14 @@
    "due": null,
    "id": 816,
    "url": "https://t.me/AI5072/816"
+  },
+  {
+   "kind": "move",
+   "after": "2026-12-03",
+   "due": null,
+   "teacher": "Сакрюкин",
+   "id": 819,
+   "url": "https://t.me/AI5072/819"
   }
  ]
 }
