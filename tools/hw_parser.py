@@ -325,10 +325,13 @@ def event_by_teacher(text, lessons, msg_day):
     return ev
 
 
+ONLINE = re.compile(r"дистан|онлайн|удал[её]н|подключа", re.IGNORECASE)
+CONTEXT_MESSAGES = 5
+
 # --- решение через LLM (DeepSeek) --------------------------------------------------------
 LLM_SYSTEM = """Ты разбираешь сообщения из чата студенческой группы и решаешь, что это за сообщение.
 Ответь одним JSON-объектом без пояснений:
-{"type": "hw" | "cancel" | "move" | "other",
+{"type": "hw" | "cancel" | "move" | "online" | "other",
  "subjects": [точные названия предметов из списка],
  "teacher": "фамилия из списка или null",
  "pair": номер пары 1-6 или null,
@@ -339,7 +342,13 @@ LLM_SYSTEM = """Ты разбираешь сообщения из чата ст�
 - cancel: пара (пары) не состоится. teacher и/или subjects - чьи пары. pair - если названа конкретная
   пара. due - дата отменённой пары, если её можно определить («завтра», «в пятницу», «13.11»), иначе null.
 - move: пара перенесена на другое время. Поля те же; pair не заполняй.
+- online: занятие состоится, но дистанционно («пара на дистанте», «очно не будет, подключаемся через лмс»).
+  teacher и/или subjects - чьи пары. pair - если названа пара. due - дата этой пары.
 - other: всё остальное.
+
+Перед сообщением могут быть даны предыдущие сообщения чата. Они нужны только чтобы понять, о ком и о
+каком дне речь («она заболела» после вопроса про доклад у преподавателя). Определяй тип именно
+последнего сообщения: если само оно ничего не объявляет, это other.
 
 Правила:
 - Отмена пары - это только когда не будет самого занятия. «Зачёта/экзамена не будет», «автомат»,
@@ -365,7 +374,8 @@ def llm_call(messages):
 def looks_relevant(text, ocr, lessons):
     """Дешёвый фильтр: модели отправляем только то, что похоже на ДЗ, отмену или перенос."""
     clean = URL.sub(" ", text + "\n" + ocr[:OCR_MAX_CHARS])
-    if HW_WORDS.search(clean) or CANCEL.search(clean) or MOVE.search(clean) or TAG.search(clean):
+    if HW_WORDS.search(clean) or CANCEL.search(clean) or MOVE.search(clean) or TAG.search(clean) \
+            or ONLINE.search(clean):
         return True
     words = re.findall(r"\w+", clean.lower())
     stems = list(teacher_stems(lessons))
@@ -373,14 +383,16 @@ def looks_relevant(text, ocr, lessons):
         any(re.match(pat, w) for pat, *_ in ALIASES for w in words)
 
 
-def llm_decide(text, ocr, lessons, msg_day):
+def llm_decide(text, ocr, lessons, msg_day, context=""):
     """(item, ev) по ответу модели; (None, None) - модель сказала «other» или ответ негоден;
     None - API недоступен, нужно вернуться к регулярным выражениям."""
     subjects = sorted({l["subject"] for l in lessons})
     surnames = sorted(set(teacher_stems(lessons).values()))
     msg = (text + ("\n[текст с фото]\n" + ocr if ocr else "")).strip()[:LLM_MAX_CHARS]
     user = ("Предметы:\n- " + "\n- ".join(subjects) + "\nПреподаватели: " + ", ".join(surnames) +
-            "\nДата сообщения: %s (%s)\nСообщение:\n%s" % (msg_day.isoformat(),
+            "\n" +
+            ("Предыдущие сообщения чата:\n%s\n" % context if context else "") +
+            "Дата сообщения: %s (%s)\nСообщение:\n%s" % (msg_day.isoformat(),
             ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"][msg_day.weekday()], msg))
     raw = None
     for attempt in (1, 2):
@@ -411,13 +423,13 @@ def llm_decide(text, ocr, lessons, msg_day):
     if kind == "hw" and len(subs) == 1:
         return ({"subject": subs[0], "teacher": teacher, "tagged": bool(TAG.search(URL.sub(" ", text))),
                  "after": after, "due": due}, None)
-    if kind in ("cancel", "move") and (subs or teacher):
+    if kind in ("cancel", "move", "online") and (subs or teacher):
         ev = {"kind": kind, "after": after, "due": due}
         if subs:
             ev["subjects"] = subs
         if teacher:
             ev["teacher"] = teacher
-        if kind == "cancel" and pair:
+        if kind in ("cancel", "online") and pair:
             ev["pair"] = pair
         return (None, ev)
     return (None, None)
@@ -469,6 +481,13 @@ def group_messages(msgs):
     return groups
 
 
+async def chat_context(c, chat_id, msg_id):
+    """Тексты нескольких предыдущих сообщений: по ним модель понимает, о ком речь."""
+    prev = await c.get_messages(chat_id, list(range(max(1, msg_id - CONTEXT_MESSAGES), msg_id)))
+    return "\n".join("- " + (m.text or m.caption)[:200] for m in prev
+                     if not m.empty and (m.text or m.caption))
+
+
 async def fetch(api_id, api_hash, workdir, last_id, lessons):
     found = []
     events = []
@@ -501,7 +520,11 @@ async def fetch(api_id, api_hash, workdir, last_id, lessons):
             has_media = any(x.media for x in group)
             res = None
             if LLM_ON:
-                res = llm_decide(text, ocr, lessons, local.date()) if looks_relevant(text, ocr, lessons) else (None, None)
+                if looks_relevant(text, ocr, lessons):
+                    context = await chat_context(c, chat.id, first.id)
+                    res = llm_decide(text, ocr, lessons, local.date(), context=context)
+                else:
+                    res = (None, None)
             if res is None:  # LLM выключен или недоступен: прежние регулярные выражения
                 item = classify(text, lessons, local.date(), has_media=has_media, ocr=ocr)
                 ev = classify_event(text, lessons, local.date(), ocr=ocr)

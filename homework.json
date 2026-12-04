@@ -267,6 +267,15 @@
    "teacher": "Сакрюкин",
    "id": 819,
    "url": "https://t.me/AI5072/819"
+  },
+  {
+   "kind": "online",
+   "after": "2026-12-03",
+   "due": "2026-12-04",
+   "teacher": "Волкова",
+   "pair": 2,
+   "id": 859,
+   "url": "https://t.me/AI5072/859"
   }
  ]
 }
