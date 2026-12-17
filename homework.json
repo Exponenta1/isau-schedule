@@ -146,6 +146,15 @@
    "due": null,
    "id": 911,
    "url": "https://t.me/AI5072/911"
+  },
+  {
+   "subject": "Научно-исследовательская работа",
+   "teacher": "Сакрюкин",
+   "tagged": false,
+   "after": "2026-12-17",
+   "due": "2026-12-18",
+   "id": 974,
+   "url": "https://t.me/AI5072/974"
   }
  ],
  "events": [
